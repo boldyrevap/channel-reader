@@ -41,31 +41,17 @@ export class App {
   private readonly http = inject(HttpClient);
   private readonly injector = inject(Injector);
   private readonly feed = viewChild.required<ElementRef<HTMLElement>>('feed');
-  private followLatest = true;
   private readonly refreshChannels = new Subject<void>();
   private readonly refreshMessages = new Subject<void>();
+  private readonly selectedId = signal<number | undefined>(undefined);
+  private followLatest = true;
   private clockOffset?: number;
-  readonly now = signal(Date.now());
+
   readonly userId = signal(1);
-  readonly selectedId = signal<number | undefined>(undefined);
   readonly showChannels = signal(false);
   readonly hintFor = signal<number | null>(null);
-
-  private load<T>(url: string) {
-    return this.http.get<T[]>(url, { observe: 'response', timeout: 8000 }).pipe(
-      map(response => {
-        const serverTime = Number(response.headers.get('X-Server-Time'));
-        // The fastest response gives the closest lower bound on server time.
-        // A slower, older response must never bring expired messages back.
-        if (serverTime > 0) {
-          const received = Date.now();
-          this.clockOffset = Math.max(this.clockOffset ?? -Infinity, serverTime - received);
-          this.now.set(received + this.clockOffset);
-        }
-        return response.body ?? [];
-      }),
-    );
-  }
+  readonly now = signal(Date.now());
+  readonly remainingTime = remainingTime;
 
   readonly channels = toSignal(poll(
     toObservable(this.userId),
@@ -85,60 +71,99 @@ export class App {
     toObservable(computed(() => this.current()?.id)),
     id => this.load<Message>(`/api/channels/${id}/messages`).pipe(
       // Measure before Angular appends rows, even if a scroll event is still pending.
-      tap(() => this.onScroll(this.feed().nativeElement)),
+      tap(() => this.onScroll()),
     ),
     this.refreshMessages,
   ));
-  readonly error = computed(() => this.channels()?.error ?? this.messages()?.error);
-  readonly awaitingFeed = computed(() => this.current() ? !this.messages()?.data : !this.channels()?.data);
-  readonly status = computed(() => {
-    if (this.error() === 'invalid') return 'Invalid request';
-    if (this.error()) return 'Reconnecting';
-    if (!this.channels()?.data || this.awaitingFeed()) return 'Connecting';
-    return 'Live';
-  });
 
   private readonly timeline = computed(() => (this.messages()?.data ?? []).map(timedMessage));
   readonly active = computed(() => activeMessages(this.timeline(), this.now()));
   readonly rows = computed(() => this.list().map(channel => ({
     ...channel,
     count: this.channels()?.data && channel.countEnd > this.now() ? channel.unread_count : null,
-    preview: channel.previewEnd > this.now() ? channel.latest : this.previousPreview(channel.id),
+    preview: this.preview(channel),
   })));
-  private readonly deadlines = computed(() => [
-    ...this.timeline().map(message => message.end),
-    ...this.list().flatMap(channel => [channel.previewEnd, channel.countEnd]),
-  ]);
-  private readonly stale = computed(() => this.list().some(channel =>
-    channel.previewEnd <= this.now() || channel.countEnd <= this.now()));
 
-  private readonly lastId = computed(() => this.active().at(-1)?.id);
+  readonly error = computed(() => this.channels()?.error ?? this.messages()?.error);
+  readonly awaitingFeed = computed(() => this.current() ? !this.messages()?.data : !this.channels()?.data);
+  readonly status = computed(() => {
+    const error = this.error();
+    if (error === 'invalid') return 'Invalid request';
+    if (error) return 'Reconnecting';
+    if (!this.channels()?.data || this.awaitingFeed()) return 'Connecting';
+    return 'Live';
+  });
 
   constructor() {
+    const summaryDeadlines = computed(() =>
+      this.list().flatMap(channel => [channel.previewEnd, channel.countEnd]));
+    // Tick once a second, or sooner if a message, preview or count expires.
     effect(onCleanup => {
       const now = this.now();
       let next = now + 1000;
-      for (const deadline of this.deadlines()) {
-        if (deadline > now && deadline < next) next = deadline;
+      for (const { end } of this.active()) next = Math.min(next, end);
+      for (const end of summaryDeadlines()) {
+        if (end > now) next = Math.min(next, end);
       }
-      const offset = this.clockOffset ?? 0;
-      const timer = setTimeout(() => this.now.set(Date.now() + offset), next - Date.now() - offset);
+      const timer = setTimeout(() => this.now.set(this.serverNow()), next - this.serverNow());
       onCleanup(() => clearTimeout(timer));
     });
 
-    // A transition to stale triggers one refresh even if several deadlines coincide.
+    // Refresh once when one or more summaries expire, even if the request fails.
+    const stale = computed(() => summaryDeadlines().some(end => end <= this.now()));
     effect(() => {
-      if (this.stale()) this.refreshChannels.next();
+      if (stale()) this.refreshChannels.next();
     });
 
+    const lastId = computed(() => this.active().at(-1)?.id);
     afterRenderEffect(() => {
-      if (this.lastId() === undefined || this.showChannels() || !this.followLatest) return;
+      if (lastId() === undefined || this.showChannels() || !this.followLatest) return;
       const feed = this.feed().nativeElement;
       feed.scrollTop = feed.scrollHeight;
     });
   }
 
-  onScroll(feed: HTMLElement) {
+  private preview(channel: ChannelView) {
+    if (channel.previewEnd > this.now()) return channel.latest;
+    if (channel.id !== this.current()?.id) return null;
+    return this.active().at(-1) ?? null;
+  }
+
+  private load<T>(url: string) {
+    return this.http.get<T[]>(url, { observe: 'response', timeout: 8000 }).pipe(
+      tap(response => this.syncClock(Number(response.headers.get('X-Server-Time')))),
+      map(response => response.body ?? []),
+    );
+  }
+
+  private syncClock(serverTime: number) {
+    if (!Number.isFinite(serverTime) || serverTime <= 0) return;
+    // A delayed response must never move the clock back and restore expired messages.
+    this.clockOffset = Math.max(this.clockOffset ?? -Infinity, serverTime - Date.now());
+    this.now.set(this.serverNow());
+  }
+
+  private serverNow() {
+    return Date.now() + (this.clockOffset ?? 0);
+  }
+
+  onVisibilityChange() {
+    if (document.hidden) return;
+    this.now.set(this.serverNow());
+    this.refresh();
+  }
+
+  refresh() {
+    this.refreshChannels.next();
+    this.refreshMessages.next();
+  }
+
+  retry() {
+    if (this.channels()?.error) this.refreshChannels.next();
+    if (this.messages()?.error) this.refreshMessages.next();
+  }
+
+  onScroll(feed = this.feed().nativeElement) {
     if (!feed.clientHeight) return;
     this.followLatest = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 24;
   }
@@ -162,29 +187,7 @@ export class App {
     this.setMenu(false, menu);
   }
 
-  refresh() {
-    this.refreshChannels.next();
-    this.refreshMessages.next();
-  }
-
-  retry() {
-    if (this.channels()?.error) this.refreshChannels.next();
-    if (this.messages()?.error) this.refreshMessages.next();
-  }
-
-  onVisibilityChange() {
-    if (document.hidden) return;
-    this.now.set(Date.now() + (this.clockOffset ?? 0));
-    this.refresh();
-  }
-
-  private previousPreview(channelId: number) {
-    return channelId === this.current()?.id ? this.active().at(-1) ?? null : null;
-  }
-
   percentLeft(left: number, duration: number) {
     return duration > 0 ? Math.min(100, 100 * left / duration) : 100;
   }
-
-  readonly remainingTime = remainingTime;
 }
