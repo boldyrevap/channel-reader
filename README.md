@@ -77,7 +77,7 @@ Wait for the next five-second poll. Stop Node with Ctrl+C and keep the tab open.
 | Command | Coverage |
 | --- | --- |
 | `npm test` | Expiry boundaries, image filtering, scheduled polls, cancellation, recovery, invalid requests and port conflicts. No database needed. |
-| `npm run test:db` | Both SQL queries against the original seed in one read-only transaction. Run before inserting extra rows. Reload if the seed is over five hours old. |
+| `npm run test:db` | Checks both SQL queries and HTTP revalidation for both endpoints. Each test uses a read-only transaction against the original seed. Run before inserting extra rows. Reload if the seed is over five hours old. |
 | `npm run test:ui` | Builds the client and runs the Playwright suite on port 3168 with intercepted HTTP responses. No database needed. |
 
 For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling, unread hints and keyboard focus.
@@ -92,6 +92,14 @@ For the browser suite, install Chromium once with `npx playwright install chromi
 Each endpoint uses one parameterized statement in [server/queries.ts](server/queries.ts). The viewer ID is part of the read join. The composite primary key allows at most one match per message. Window aggregates count unread rows before `DISTINCT ON` picks the latest message per channel. A final left join keeps channels without active messages.
 
 The browser polls the list and selected feed independently. When a preview or count becomes stale, one extra summary refresh handles simultaneous expirations. An ellipsis means the count is unknown. A hidden badge means zero. On a failed viewer switch the shared feed stays visible.
+
+## Conditional requests
+
+Both endpoints use Express ETags and `Cache-Control: private, no-cache`. A browser may store a response locally and must revalidate it before reuse. The viewer ID is part of the summary URL. The feed URL depends only on the channel. API errors use `no-store`.
+
+On a repeat poll, the browser sends the cached tag in `If-None-Match`. If the JSON is unchanged, Express sends `304 Not Modified` with a fresh `X-Server-Time` and no body. The browser gives Angular the cached JSON with updated headers. If the JSON changes, Express sends `200 OK` with the full snapshot and its new tag. Each poll still runs SQL and serializes the result.
+
+To check this in Chrome, leave **Disable cache** unchecked in the Network panel. Open Design and wait five seconds. Inspect the next `/api/channels/3/messages` request for `If-None-Match` and a 304. Insert a message into channel 3 to see the next poll return 200. [The HTTP tests](tests/etag.integration.ts) exercise both routes without requiring a browser.
 
 ## Index candidates
 

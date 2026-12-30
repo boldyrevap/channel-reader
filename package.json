@@ -10,7 +10,7 @@
     "build": "ng build",
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
-    "test:db": "node --test tests/queries.integration.ts",
+    "test:db": "node --test tests/*.integration.ts",
     "test:ui": "npm run build && playwright test"
   },
   "dependencies": {
