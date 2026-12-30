@@ -1,0 +1,6 @@
+import { provideHttpClient } from '@angular/common/http';
+import { bootstrapApplication } from '@angular/platform-browser';
+import { App } from './app';
+
+bootstrapApplication(App, { providers: [provideHttpClient()] })
+  .catch(error => console.error(error));

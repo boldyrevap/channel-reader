@@ -9,8 +9,10 @@ test('channel summaries agree with the original seed for all three users', async
   await db.connect();
   try {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const { rows } = await db.query('SELECT id FROM messages WHERE expires_at > now()');
-    const active = new Set(rows.map(row => row.id));
+    const { rows } = await db.query<{ id: number; expires_at: Date }>(
+      'SELECT id, expires_at FROM messages WHERE expires_at > now()'
+    );
+    const active = new Map(rows.map(row => [row.id, row.expires_at.getTime()]));
     const ordered = [[1, 2, 3, 4], [6, 7, 8, 9], [12, 11, 10], [], []];
     const expected = ordered.map(ids => ids.filter(id => active.has(id)));
     assert.ok(active.has(1) && active.has(10), 'Reload seed.sql in the test database');
@@ -25,8 +27,12 @@ test('channel summaries agree with the original seed for all three users', async
       assert.deepEqual(result.rows.map(row => row.name),
         ['General', 'Announcements', 'Design', 'Support', 'Random']);
       assert.deepEqual(result.rows.map(row => row.latest?.id), expected.map(ids => ids.at(-1)));
-      assert.deepEqual(result.rows.map(row => row.unread_count),
-        expected.map(ids => ids.filter(id => !read.includes(id)).length));
+      const unread = expected.map(ids => ids.filter(id => !read.includes(id)));
+      assert.deepEqual(result.rows.map(row => row.unread_count), unread.map(ids => ids.length));
+      assert.deepEqual(
+        result.rows.map(row => row.next_unread_expiry?.getTime() ?? null),
+        unread.map(ids => ids.length ? Math.min(...ids.map(id => active.get(id)!)) : null),
+      );
     }
   } finally {
     await db.end();

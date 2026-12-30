@@ -1,0 +1,170 @@
+<svg class="symbols" aria-hidden="true">
+  <symbol id="hash" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" /></symbol>
+  <symbol id="Announcements" viewBox="0 0 24 24">
+    <path d="M4 8h5l11-5v16L9 14H4a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2ZM9 8v6m-4 0 2 7h4l-2-7" />
+  </symbol>
+  <symbol id="Design" viewBox="0 0 24 24">
+    <path d="m3 3 13 3 3 8-5 5-8-3Zm0 0 7 7m3 10 7-7 2 2-7 7Z" />
+    <circle cx="11" cy="11" r="1.6" />
+  </symbol>
+  <symbol id="Support" viewBox="0 0 24 24">
+    <path d="M3 14v-3a9 9 0 1 1 18 0v5q0 5-5 5h-3M3 12h4v6H5a2 2 0 0 1-2-2Zm18 0h-4v6h3" />
+  </symbol>
+  <symbol id="Random" viewBox="0 0 24 24">
+    <path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2q2 0 4-3m6-6q2-3 4-3h2m-3-3 3 3-3 3" />
+  </symbol>
+  <symbol id="bubble" viewBox="0 0 24 24">
+    <path d="M20 15a4 4 0 0 1-4 4H9l-5 3V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4Z" />
+    <path d="M9 9h6m-6 4h4" />
+  </symbol>
+</svg>
+
+<main class="reader" [class.browsing]="showChannels()">
+  <nav aria-label="Channels">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <path d="M5 23 16 6m-5 27L29 6m-5 28 11-17" stroke-width="7" />
+      </svg>
+      Relay
+      <button class="menu" aria-label="Close channels" (click)="showChannels.set(false)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+      </button>
+    </div>
+    <div class="list">
+      <h1>Channels</h1>
+      @for (channel of channels()?.data; track channel.id) {
+        <button
+          class="channel"
+          [attr.aria-current]="current()?.id === channel.id ? 'true' : null"
+          (click)="selectedId.set(channel.id); showChannels.set(false); feed.scrollTop = 0"
+        >
+          <span class="tile" [attr.data-channel]="channel.name">
+            <svg aria-hidden="true"><use [attr.href]="'#' + icon(channel.name)" /></svg>
+          </span>
+          <span class="details">
+            <strong>{{ channel.name }}</strong>
+            <span class="preview">
+              @let latest = preview(channel);
+              @if (latest?.type === 'image') {
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="3" />
+                  <circle cx="9" cy="9" r="2" />
+                  <path d="m4 20 11-10 6 6" />
+                </svg>
+                Image
+              } @else {
+                {{ latest?.content ?? (channel.latest ? 'Preview expired' : 'No active messages') }}
+              }
+            </span>
+          </span>
+          @if (unread(channel); as count) {
+            <span class="badge">{{ count }}<span class="sr-only"> unread</span></span>
+          }
+        </button>
+      } @empty {
+        <p role="status">
+          {{
+            channels()?.failed
+              ? 'Channels unavailable'
+              : channels()?.data
+                ? 'No channels'
+                : 'Loading channels…'
+          }}
+        </p>
+      }
+    </div>
+    <div class="contours" aria-hidden="true"></div>
+    <label class="user">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="8" r="3.5" />
+        <path d="M5 20a7 6 0 0 1 14 0" />
+      </svg>
+      <span>Viewing as</span>
+      <select #viewer aria-label="Viewing as" [value]="userId()" (change)="userId.set(+viewer.value)">
+        @for (id of [1, 2, 3]; track id) {
+          <option [value]="id">User {{ id }}</option>
+        }
+      </select>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+    </label>
+  </nav>
+
+  <section aria-label="Conversation">
+    <div class="heading">
+      <button class="menu" aria-label="Show channels" (click)="showChannels.set(true)">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+      </button>
+      @if (current(); as channel) {
+        <span class="tile" [attr.data-channel]="channel.name">
+          <svg aria-hidden="true"><use [attr.href]="'#' + icon(channel.name)" /></svg>
+        </span>
+        <div class="title">
+          <h1>{{ channel.name }}</h1>
+          @if (messages()?.data) {
+            <span class="total">
+              {{ active().length }} active {{ active().length === 1 ? 'message' : 'messages' }}
+            </span>
+          }
+        </div>
+      } @else {
+        <h1>Messages</h1>
+      }
+      <span class="status" [class.offline]="failed()" role="status">
+        {{ status() }}
+      </span>
+    </div>
+    @if (failed()) {
+      <div class="warning" role="alert">
+        <span>Couldn’t refresh the feed. Retrying automatically.</span>
+        <button (click)="refresh.next()">Retry now</button>
+      </div>
+    }
+    <div class="feed" #feed tabindex="0" role="region" aria-label="Message history">
+      @for (message of active(); track message.id; let i = $index) {
+        @let date = message.created_at | date: 'mediumDate';
+        @if (!i || date !== (active()[i - 1]?.created_at | date: 'mediumDate')) {
+          <div class="day">{{ date === (now() | date: 'mediumDate') ? 'Today, ' : '' }}{{ date }}</div>
+        }
+        <article>
+          @if (message.type === 'text') {
+            <p>{{ message.content }}</p>
+          } @else {
+            <app-attachment [content]="message.content" />
+          }
+          <div class="meta">
+            <time [attr.datetime]="message.created_at">{{ message.created_at | date: 'HH:mm' }}</time>
+            <span
+              class="expires"
+              [class.soon]="timeLeft(message) <= 60000"
+              [title]="'Expires ' + (message.expires_at | date: 'medium')"
+            >
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="8" opacity=".22" />
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="8"
+                  pathLength="100"
+                  [attr.stroke-dasharray]="percentLeft(message) + ' 100'"
+                />
+              </svg>
+              {{ remainingTime(timeLeft(message)) }}
+            </span>
+          </div>
+        </article>
+      } @empty {
+        <div class="empty" role="status">
+          <svg aria-hidden="true"><use href="#bubble" /></svg>
+          @if (!channels()?.data || (current() && !messages()?.data)) {
+            <h2>{{ failed() ? 'Unable to load messages' : 'Loading messages…' }}</h2>
+          } @else if (current()) {
+            <h2>No active messages</h2>
+            <p>New messages in {{ current()?.name }} will appear here.</p>
+          } @else {
+            <h2>No channels available</h2>
+          }
+        </div>
+      }
+    </div>
+  </section>
+</main>
