@@ -9,10 +9,11 @@ test('channel summaries agree with the original seed for all three users', async
   await db.connect();
   try {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const { rows } = await db.query<{ id: number; expires_at: Date }>(
-      'SELECT id, expires_at FROM messages WHERE expires_at > now()'
+    const { rows } = await db.query<{ id: number; expires_at: Date; remaining: number }>(
+      'SELECT id, expires_at, extract(epoch FROM expires_at - now())::float8 AS remaining FROM messages'
     );
-    const active = new Map(rows.map(row => [row.id, row.expires_at.getTime()]));
+    const active = new Map(rows.filter(row => row.remaining > 0)
+      .map(row => [row.id, row.expires_at.getTime()]));
     const ordered = [[1, 2, 3, 4], [6, 7, 8, 9], [12, 11, 10], [], []];
     const expected = ordered.map(ids => ids.filter(id => active.has(id)));
     assert.ok(active.has(1) && active.has(10), 'Reload seed.sql in the test database');
@@ -26,7 +27,15 @@ test('channel summaries agree with the original seed for all three users', async
       const result = await db.query(channelsSql, [i + 1]);
       assert.deepEqual(result.rows.map(row => row.name),
         ['General', 'Announcements', 'Design', 'Support', 'Random']);
-      assert.deepEqual(result.rows.map(row => row.latest?.id), expected.map(ids => ids.at(-1)));
+      for (const [index, ids] of expected.entries()) {
+        const { latest } = result.rows[index];
+        if (ids.length) assert.equal(latest.id, ids.at(-1));
+        else assert.equal(latest, null);
+      }
+      if (active.has(4)) {
+        const fresh = [[3, 3, 2, 0, 0], [2, 3, 2, 0, 0], [2, 3, 3, 0, 0]];
+        assert.deepEqual(result.rows.map(row => row.unread_count), fresh[i]);
+      }
       const unread = expected.map(ids => ids.filter(id => !read.includes(id)));
       assert.deepEqual(result.rows.map(row => row.unread_count), unread.map(ids => ids.length));
       assert.deepEqual(
