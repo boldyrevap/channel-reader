@@ -32,7 +32,9 @@ type ChannelView = ReturnType<typeof channelView>;
   templateUrl: './app.html',
   host: {
     '(window:online)': 'refresh()',
+    '(window:resize)': 'onResize()',
     '(document:visibilitychange)': 'onVisibilityChange()',
+    '(document:keydown.escape)': 'hintFor.set(null)',
   },
 })
 export class App {
@@ -47,6 +49,7 @@ export class App {
   readonly userId = signal(1);
   readonly selectedId = signal<number | undefined>(undefined);
   readonly showChannels = signal(false);
+  readonly hintFor = signal<number | null>(null);
 
   private load<T>(url: string) {
     return this.http.get<T[]>(url, { observe: 'response', timeout: 8000 }).pipe(
@@ -138,6 +141,13 @@ export class App {
   onScroll(feed: HTMLElement) {
     if (!feed.clientHeight) return;
     this.followLatest = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 24;
+  }
+
+  onResize() {
+    // Let CSS decide when both panes are visible again.
+    if (this.showChannels() && this.feed().nativeElement.clientHeight) {
+      this.showChannels.set(false);
+    }
   }
 
   setMenu(open: boolean, focusTarget: HTMLButtonElement) {

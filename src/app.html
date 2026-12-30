@@ -33,9 +33,13 @@
     <div class="list">
       <h1>Channels</h1>
       @for (channel of rows(); track channel.id) {
+        @let count = channel.count;
         <button
+          #row
           class="channel"
           [attr.aria-current]="current()?.id === channel.id ? 'true' : null"
+          (focus)="row.matches(':focus-visible') && hintFor.set(channel.id)"
+          (blur)="hintFor.set(null)"
           (click)="selectChannel(channel.id, openMenu)"
         >
           <span class="tile" [style.--tone]="channel.color">
@@ -57,11 +61,19 @@
               }
             </span>
           </span>
-          @let count = channel.count;
-          @if (count === null) {
-            <span class="badge unknown"><span aria-hidden="true">…</span><span class="sr-only">Unread count unavailable</span></span>
-          } @else if (count > 0) {
-            <span class="badge">{{ count }}<span class="sr-only"> unread</span></span>
+          @if (count !== 0) {
+            <span
+              class="badge"
+              [class.unknown]="count === null"
+              (pointerenter)="$event.pointerType !== 'touch' && hintFor.set(channel.id)"
+              (pointerleave)="hintFor.set(null)"
+            >
+              <span aria-hidden="true">{{ count ?? '…' }}</span>
+              <span [class]="hintFor() === channel.id ? 'badge-tip' : 'sr-only'">
+                @if (count === null) { Unread count unavailable }
+                @else { {{ count }} unread {{ count === 1 ? 'message' : 'messages' }} }
+              </span>
+            </span>
           }
         </button>
       } @empty {

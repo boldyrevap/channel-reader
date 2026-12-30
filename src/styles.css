@@ -102,6 +102,7 @@ strong { font-weight: 630; letter-spacing: -.22px; }
 .preview svg { width: 16px; height: 16px; vertical-align: -3px; margin-right: 3px; }
 [aria-current] .preview { color: #355c50; }
 .badge {
+  position: relative;
   min-width: 23px;
   line-height: 23px;
   padding-inline: 5px;
@@ -114,6 +115,28 @@ strong { font-weight: 630; letter-spacing: -.22px; }
 }
 [aria-current] .badge { background: var(--pine); color: white; }
 .badge.unknown { background: #ffffff19; color: inherit; }
+.badge-tip {
+  position: absolute;
+  z-index: 1;
+  right: -6px;
+  bottom: calc(100% + 7px);
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: white;
+  color: var(--pine);
+  box-shadow: 0 3px 14px #061c1938;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.badge-tip::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
+  background: conic-gradient(from 315deg at bottom, white 90deg, transparent 0) right 11px top / 12px 6px no-repeat;
+}
 .mobile-retry { display: none; }
 .contours {
   flex: 1;

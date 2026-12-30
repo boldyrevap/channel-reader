@@ -55,7 +55,7 @@ After the demo, stop Node with Ctrl+C. For the private cluster only, run `pg_ctl
 
 Open [Relay](http://127.0.0.1:3100). Set `PORT` before starting if 3100 is busy. Rebuild after client edits. On a phone, open the menu next to the channel name. The viewer selector is at the bottom of the channel list.
 
-The first active message expires one minute after seeding. To reset deadlines, rerun only the seed command for your chosen test database. Opening a channel leaves read receipts unchanged.
+The first active message expires one minute after seeding. To reset deadlines, rerun only the seed command for your chosen test database. Hover over a badge or press Tab to focus a channel and see its unread count. Escape dismisses the hint. Opening a channel leaves read receipts unchanged.
 
 | Viewer immediately after seeding | General | Announcements | Design | Support | Random |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -78,9 +78,9 @@ Wait for the next five-second poll. Stop Node with Ctrl+C and keep the tab open.
 | --- | --- |
 | `npm test` | Expiry boundaries, image filtering, scheduled polls, cancellation, recovery, invalid requests and port conflicts. No database needed. |
 | `npm run test:db` | Both SQL queries against the original seed in one read-only transaction. Run before inserting extra rows. Reload if the seed is over five hours old. |
-| `npm run test:ui` | Builds the client and runs six Playwright scenarios on port 3168 with intercepted HTTP responses. No database needed. |
+| `npm run test:ui` | Builds the client and runs the Playwright suite on port 3168 with intercepted HTTP responses. No database needed. |
 
-For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling and keyboard focus.
+For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling, unread hints and keyboard focus.
 
 ## API and timing
 

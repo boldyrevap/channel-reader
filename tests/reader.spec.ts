@@ -49,7 +49,9 @@ test('expiry works offline despite clock skew, then polling recovers', async ({ 
   await page.clock.fastForward(3500);
   await expect(page.getByText('Temporary', { exact: true })).toHaveCount(0, { timeout: 1500 });
   await expect(page.locator('article')).toContainText('Still here');
-  await expect(page.getByText('Unread count unavailable')).toHaveCount(1);
+  await expect(page.locator('.channel')).toHaveAccessibleName(/Unread count unavailable$/);
+  await page.locator('.badge').hover();
+  await expect(page.locator('.badge-tip')).toHaveText('Unread count unavailable');
   await expect(page.locator('.warning:visible')).toBeVisible();
   expect(api.summaryRequests).toBe(2);
   api.messages = [message(3, 'Recovered')];
@@ -140,4 +142,48 @@ test('returning to a sleeping tab rechecks deadlines without a network response'
   await page.clock.runFor(50);
   await expect(page.locator('article')).toHaveCount(0);
   await expect(page.locator('.preview')).toHaveText('Preview expired');
+});
+
+test('unread hints follow the viewer and work with hover, Tab and Escape', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto('/');
+  const channel = page.getByRole('button', { name: /General/ });
+  const hint = page.locator('.badge-tip');
+  await expect(channel).toHaveAccessibleName('General Still here 1 unread message');
+  await expect(hint).toBeHidden();
+  await page.keyboard.press('Tab');
+  await expect(channel).toBeFocused();
+  await expect(hint).toHaveText('1 unread message');
+  await page.keyboard.press('Escape');
+  await expect(hint).toBeHidden();
+  await expect(channel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await channel.locator('.badge').hover();
+  await expect(hint).toHaveText('1 unread message');
+  api.messages.push(message(2, 'Update'), message(3, 'Next'));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(hint).toHaveText('3 unread messages');
+  await hint.hover();
+  await expect(hint).toBeVisible();
+  await page.locator('.feed').hover();
+  await expect(hint).toBeHidden();
+  await channel.click();
+  await expect(channel).toHaveAccessibleName('General Next 3 unread messages');
+  await page.selectOption('select', '2');
+  await expect(channel.locator('.badge')).toHaveCount(0);
+  await expect(channel).toHaveAccessibleName('General Next');
+});
+
+test('the feed follows updates after resizing an open mobile menu to desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 490 });
+  const api = await mockApi(page);
+  await page.goto('/');
+  await expect(page.locator('article')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Show channels' }).click();
+  await expect(page.locator('.feed')).toBeHidden();
+  api.messages = Array.from({ length: 10 }, (_, i) => message(i + 1, 'Update ' + i));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('article')).toHaveCount(10);
+  await page.setViewportSize({ width: 960, height: 490 });
+  await expect(page.locator('article').last()).toBeInViewport({ ratio: 0.95 });
 });
