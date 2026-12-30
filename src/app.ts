@@ -132,14 +132,10 @@ export class App {
     });
 
     afterRenderEffect(() => {
-      if (this.lastId() !== undefined) this.scrollToLatest();
+      if (this.lastId() === undefined || this.showChannels() || !this.followLatest) return;
+      const feed = this.feed().nativeElement;
+      feed.scrollTop = feed.scrollHeight;
     });
-  }
-
-  scrollToLatest() {
-    if (this.showChannels() || !this.followLatest) return;
-    const feed = this.feed().nativeElement;
-    feed.scrollTop = feed.scrollHeight;
   }
 
   onScroll(feed: HTMLElement) {

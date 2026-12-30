@@ -147,7 +147,7 @@
           @if (message.type === 'text') {
             <p>{{ message.content }}</p>
           } @else {
-            <app-attachment [messageId]="message.id" (loaded)="scrollToLatest()" />
+            <app-attachment [messageId]="message.id" />
           }
           @let left = message.end - now();
           <div class="meta">

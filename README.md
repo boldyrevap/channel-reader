@@ -80,7 +80,7 @@ Wait for the next five-second poll. Stop Node with Ctrl+C and keep the tab open.
 | `npm run test:db` | Checks channel summaries, feeds, binary image delivery and HTTP revalidation for all three routes. Each test uses a read-only transaction against the original seed. Run before inserting extra rows. Reload if the seed is over five hours old. |
 | `npm run test:ui` | Builds the client and runs the Playwright suite on port 3168 with intercepted HTTP responses. No database needed. |
 
-For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling, unread hints, keyboard focus, image reuse and retry.
+For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling, unread hints, keyboard focus, image request counts, delayed responses and retry.
 
 ## API and timing
 
@@ -96,7 +96,9 @@ The browser polls the list and selected feed independently. When a preview or co
 
 ## Image delivery
 
-The seed still stores Base64 data URLs. Both polling queries return `content: null` for image messages, including the latest preview. The UI shows “Image” in the list and builds the image URL from the message ID in the selected feed. Native lazy loading lets the browser defer offscreen files. Angular tracks rows by ID so an unrelated text update leaves loaded images in place.
+The seed still stores Base64 data URLs. Both polling queries return `content: null` for image messages, including the latest preview. The UI shows “Image” in the list and builds the image URL from the message ID in the selected feed.
+
+[Attachment](src/attachment.ts) uses Angular’s `@defer (on viewport)` to create the image near the visible part of the feed. A 240 px vertical scroll margin gives the browser roughly one card of lead time where supported. The placeholder, image and retry button occupy the same space. The image keeps its proportions with `object-fit: contain`. The feed follows new messages only when the reader is at the bottom. Loading a file never scrolls the feed. Angular tracks rows by ID so an unrelated text update leaves loaded images in place.
 
 The image query checks the message type and expiry before every response, including a conditional request. The server checks the data URL and raster signature, then sends PNG, JPEG, GIF or WebP bytes with `nosniff`. The browser performs the full decode. In Design, message 10 displays a 160 × 90 PNG. Message 11 has an invalid PNG signature. Select **Image unavailable** to retry only that file after a failure.
 
@@ -114,11 +116,22 @@ I compared the previous inline version (`11c8149`) with separate delivery in the
 
 | Scenario | Inline | Separate |
 | --- | ---: | ---: |
-| First open, including all 20 files | 13,930,712 | 9,994,184 |
+| All 20 files viewed, including initial JSON | 13,930,712 | 9,994,184 |
 | Unchanged poll with ETags | 0 | 0 |
 | Poll after a text insert, median of ten runs, rounded | 13,275,526 | 155,430 |
 
-The first open trades two requests for up to 22 if all images load. After a text insert, the median payload fell by 98.8% on this image-heavy fixture. The remaining JSON still grows with active history. These figures describe a local comparison, not production capacity.
+After a text insert, the median payload fell by 98.8% on this image-heavy fixture. The remaining JSON still grows with active history.
+
+### Opening the channel in Chrome
+
+I also compared the previous native lazy loading (`496cf3b`) with viewport deferral using the same fixture. I ran three trials per viewport and version. Each trial opened Random in a fresh browser context with the 20 images at the end of the feed. These counts cover image requests only.
+
+| Viewport | Previous | Deferred | Extra files on the next poll |
+| --- | ---: | ---: | ---: |
+| 1360 × 900 | 20 | 4 | 0 |
+| 390 × 844 | 20 | 5 | 0 |
+
+Scrolling into older messages loads more files. Viewing every attachment can still require 20 image requests and one database lookup per file. The counts depend on viewport size, message order and browser behavior.
 
 ## Index candidates
 

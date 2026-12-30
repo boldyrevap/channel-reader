@@ -201,9 +201,20 @@ time { font-weight: 500; }
 .expires svg { width: 16px; height: 16px; stroke-width: 2.5; transform: rotate(-90deg); color: #248865; }
 .soon, .soon svg { color: #ad4b12; }
 .soon { font-weight: 700; }
-img, .fallback { max-width: 100%; border: 1px solid var(--line); border-radius: 10px; }
-img { display: block; max-height: 45vh; }
-.fallback { display: inline-flex; gap: 9px; padding: 12px 16px; color: var(--muted); font-size: 14px; }
+app-attachment {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  width: min(100%, 256px);
+  aspect-ratio: 16 / 9;
+  max-height: 34dvh;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f5f8f7;
+}
+app-attachment img { width: 100%; height: 100%; object-fit: contain; }
+.fallback { justify-content: center; gap: 9px; color: var(--muted); font-size: 14px; }
+.fallback:hover { background: #ebf2ee; color: var(--pine); }
 .empty { height: 94%; align-content: center; text-align: center; }
 .empty svg { width: 68px; height: 68px; background: #def6e9; padding: 17px; color: #185843; border-radius: 22px; }
 .empty h2 { margin: 14px 0 6px; letter-spacing: -.5px; font-size: 21px; }

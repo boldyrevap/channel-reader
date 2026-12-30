@@ -228,3 +228,62 @@ test('a failed image can be retried without refreshing the feed', async ({ page 
   await expect(page.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
   expect(api.feedRequests).toBe(1);
 });
+
+for (const width of [390, 1360]) {
+  test(`only nearby attachments load and remain mounted across polls at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const api = await mockApi(page);
+    api.messages = Array.from({ length: 20 }, (_, i) => ({
+      ...message(i + 1, ''), type: 'image', content: null,
+    }));
+    const requests: string[] = [];
+    await page.route('**/api/messages/*/image', route => {
+      requests.push(route.request().url());
+      return route.fulfill(pixel);
+    });
+    await page.goto('/');
+    const feed = page.locator('.feed');
+    const cards = feed.locator('article');
+    await expect(cards.last().locator('img')).toHaveJSProperty('naturalWidth', 1);
+    await expect(cards.last()).toBeInViewport({ ratio: 0.95 });
+    await expect(cards.first().locator('img')).toHaveCount(0);
+    expect(requests.length).toBeLessThanOrEqual(6);
+
+    await feed.evaluate(el => el.scrollTop = 0);
+    await expect(cards.first().locator('img')).toHaveJSProperty('naturalWidth', 1);
+    api.messages.push(message(21, 'New text'));
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(cards.last()).toContainText('New text');
+    await expect(feed).toHaveJSProperty('scrollTop', 0);
+    await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+    await expect(cards.nth(19).locator('img')).toHaveJSProperty('naturalWidth', 1);
+    expect(requests.length).toBeLessThan(20);
+    expect(new Set(requests).size).toBe(requests.length);
+  });
+}
+
+test('late images keep the feed height stable at the bottom and while reading', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 650 });
+  const api = await mockApi(page);
+  api.messages = Array.from({ length: 12 }, (_, i) => ({
+    ...message(i + 1, ''), type: 'image', content: null,
+  }));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => release = resolve);
+  await page.route('**/api/messages/*/image', async route => {
+    await pending;
+    await route.fulfill(pixel);
+  });
+  await page.goto('/');
+  const feed = page.locator('.feed');
+  await expect(feed.locator('article').last().locator('img')).toHaveCount(1);
+  await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  const height = await feed.evaluate(el => el.scrollHeight);
+  await feed.evaluate(el => el.scrollTop = 100);
+  await expect(feed.locator('article').first().locator('img')).toHaveCount(1);
+  release();
+  await expect(feed.locator('img').first()).toHaveJSProperty('naturalWidth', 1);
+  await expect(feed.locator('img').last()).toHaveJSProperty('naturalWidth', 1);
+  await expect(feed).toHaveJSProperty('scrollHeight', height);
+  await expect(feed).toHaveJSProperty('scrollTop', 100);
+});
