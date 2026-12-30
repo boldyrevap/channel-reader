@@ -14,7 +14,7 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["server/**/*.ts", "src/**/*.ts", "tests/**/*.ts"],
+  "include": ["server/**/*.ts", "src/**/*.ts", "tests/**/*.ts", "playwright.config.ts"],
   "angularCompilerOptions": {
     "strictTemplates": true,
     "strictInjectionParameters": true

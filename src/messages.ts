@@ -15,8 +15,13 @@ export interface Channel {
   next_unread_expiry: string | null;
 }
 
-export function isActive(message: Pick<Message, 'expires_at'>, now: number): boolean {
-  return Date.parse(message.expires_at) > now;
+export function timedMessage(message: Message) {
+  const end = Date.parse(message.expires_at);
+  return { ...message, end, duration: end - Date.parse(message.created_at) };
+}
+
+export function activeMessages(messages: ReturnType<typeof timedMessage>[], now: number) {
+  return messages.filter(message => message.end > now);
 }
 
 export function imageSource(content: string): string | null {

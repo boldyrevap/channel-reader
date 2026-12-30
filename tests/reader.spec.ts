@@ -1,0 +1,143 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const start = Date.UTC(2026, 11, 30, 12);
+function message(id: number, content: string, ttl = 120_000) {
+  return {
+    id, content, type: 'text', channel_id: 1,
+    created_at: new Date(start - 1000).toISOString(),
+    expires_at: new Date(start + ttl).toISOString(),
+  };
+}
+
+async function mockApi(page: Page) {
+  const state = {
+    messages: [message(1, 'Still here')],
+    unavailable: false,
+    rejectViewer: false,
+    feedRequests: 0,
+    summaryRequests: 0,
+  };
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    const feed = url.pathname.endsWith('/messages');
+    if (feed) state.feedRequests++;
+    else state.summaryRequests++;
+    if (state.unavailable) return route.abort();
+    const viewer = url.searchParams.get('userId');
+    if (viewer === '2' && state.rejectViewer) return route.fulfill({ status: 503 });
+    const latest = state.messages.at(-1);
+    return route.fulfill({
+      headers: { 'X-Server-Time': String(start) },
+      json: feed ? state.messages : [{
+        id: 1, name: 'General', latest,
+        unread_count: viewer === '2' ? 0 : state.messages.length,
+        next_unread_expiry: viewer === '2' ? null : latest?.expires_at,
+      }],
+    });
+  });
+  return state;
+}
+
+test('expiry works offline despite clock skew, then polling recovers', async ({ page }) => {
+  await page.clock.install({ time: new Date(start - 120_000) });
+  const api = await mockApi(page);
+  api.messages.push(message(2, 'Temporary', 3000));
+  await page.goto('/');
+  await expect(page.locator('article')).toHaveCount(2);
+  await expect(page.locator('.badge')).toContainText('2');
+  api.unavailable = true;
+  await page.clock.fastForward(3500);
+  await expect(page.getByText('Temporary', { exact: true })).toHaveCount(0, { timeout: 1500 });
+  await expect(page.locator('article')).toContainText('Still here');
+  await expect(page.getByText('Unread count unavailable')).toHaveCount(1);
+  await expect(page.locator('.warning:visible')).toBeVisible();
+  expect(api.summaryRequests).toBe(2);
+  api.messages = [message(3, 'Recovered')];
+  api.unavailable = false;
+  await page.clock.fastForward(5000);
+  await expect(page.locator('article')).toContainText('Recovered');
+  await expect(page.locator('.badge')).toContainText('1');
+});
+
+test('a failed viewer switch never clears or reloads the feed', async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto('/');
+  await expect(page.locator('article')).toContainText('Still here');
+  api.rejectViewer = true;
+  await page.selectOption('select', '2');
+  await expect(page.getByRole('button', { name: 'Retry now' })).toBeVisible();
+  await expect(page.locator('article')).toHaveCount(1, { timeout: 1000 });
+  await expect(page.locator('.channel')).toHaveCount(1);
+  await expect(page.locator('.badge')).not.toContainText('1');
+  api.rejectViewer = false;
+  await page.getByRole('button', { name: 'Retry now' }).click();
+  await expect(page.locator('.badge')).toHaveCount(0);
+  expect(api.feedRequests).toBe(1);
+});
+
+test('mobile navigation keeps focus and lets the user retry in the list', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const api = await mockApi(page);
+  await page.goto('/');
+  const open = page.getByRole('button', { name: 'Show channels' });
+  await open.click();
+  const close = page.getByRole('button', { name: 'Close channels' });
+  await expect(close).toBeFocused();
+  api.rejectViewer = true;
+  await page.selectOption('select', '2');
+  const retry = page.getByRole('button', { name: 'Retry now' });
+  await expect(retry).toBeVisible();
+  api.rejectViewer = false;
+  await retry.click();
+  await expect(retry).toBeHidden();
+  await close.click();
+  await expect(open).toBeFocused();
+});
+
+test('new messages follow the reader only at the end of the feed', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 490 });
+  const api = await mockApi(page);
+  api.messages = Array.from({ length: 8 }, (_, i) => message(i + 1, 'Update ' + i));
+  await page.goto('/');
+  const feed = page.locator('.feed');
+  await expect(page.locator('article')).toHaveCount(8);
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+  api.messages.push(message(9, 'Next'));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('article').last()).toContainText('Next');
+  await expect(page.locator('article').last()).toBeInViewport({ ratio: 0.95 });
+  await feed.evaluate(el => el.scrollTop = 0);
+  api.messages.push(message(10, 'Latest'));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('article')).toHaveCount(10);
+  await expect(feed).toHaveJSProperty('scrollTop', 0);
+});
+
+test('simultaneous expiry refreshes the count once before the next poll', async ({ page }) => {
+  await page.clock.install({ time: new Date(start + 120_000) });
+  const api = await mockApi(page);
+  api.messages.push(message(2, 'Second', 3000), message(3, 'Third', 3000));
+  await page.goto('/');
+  await expect(page.locator('article')).toHaveCount(3);
+  await expect(page.locator('.badge')).toContainText('3');
+  api.messages = api.messages.slice(0, 1);
+  await page.clock.fastForward(3200);
+  await expect(page.locator('.badge')).toContainText('1', { timeout: 1000 });
+  await expect(page.locator('.preview')).toHaveText('Still here');
+  expect(api.summaryRequests).toBe(2);
+  expect(api.feedRequests).toBe(1);
+});
+
+test('returning to a sleeping tab rechecks deadlines without a network response', async ({ page }) => {
+  await page.clock.install({ time: new Date(start) });
+  const api = await mockApi(page);
+  await page.goto('/');
+  await expect(page.locator('article')).toHaveCount(1);
+  api.unavailable = true;
+  await page.clock.pauseAt(new Date(start + 4000));
+  await page.clock.setSystemTime(new Date(start + 3600_000));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.clock.runFor(50);
+  await expect(page.locator('article')).toHaveCount(0);
+  await expect(page.locator('.preview')).toHaveText('Preview expired');
+});

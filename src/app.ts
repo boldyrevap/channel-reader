@@ -1,103 +1,179 @@
 import { DatePipe } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import {
+  afterNextRender, afterRenderEffect, Component, computed, effect, type ElementRef,
+  inject, Injector, linkedSignal, signal, viewChild,
+} from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
-import { Subject } from 'rxjs';
+import { map, Subject, tap } from 'rxjs';
 import { Attachment } from './attachment';
-import { type Channel, type Message, isActive, remainingTime } from './messages';
+import { type Channel, type Message, activeMessages, remainingTime, timedMessage } from './messages';
 import { poll } from './poll';
+
+const iconColors = new Map([
+  ['Announcements', '#ffcb93'], ['Design', '#cebefc'],
+  ['Support', '#a4d8ff'], ['Random', '#ffadc5'],
+]);
+
+function channelView(channel: Channel) {
+  const color = iconColors.get(channel.name);
+  return {
+    ...channel, color, icon: color ? '#' + channel.name : '#hash',
+    previewEnd: channel.latest ? Date.parse(channel.latest.expires_at) : Infinity,
+    countEnd: channel.next_unread_expiry ? Date.parse(channel.next_unread_expiry) : Infinity,
+  };
+}
+
+type ChannelView = ReturnType<typeof channelView>;
 
 @Component({
   selector: 'app-root',
   imports: [DatePipe, Attachment],
   templateUrl: './app.html',
   host: {
-    '(window:online)': 'refresh.next()',
+    '(window:online)': 'refresh()',
     '(document:visibilitychange)': 'onVisibilityChange()',
   },
 })
 export class App {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
+  private readonly feed = viewChild.required<ElementRef<HTMLElement>>('feed');
+  private followLatest = true;
+  private readonly refreshChannels = new Subject<void>();
+  private readonly refreshMessages = new Subject<void>();
+  private clockOffset?: number;
+  readonly now = signal(Date.now());
   readonly userId = signal(1);
   readonly selectedId = signal<number | undefined>(undefined);
   readonly showChannels = signal(false);
-  readonly refresh = new Subject<void>();
+
+  private load<T>(url: string) {
+    return this.http.get<T[]>(url, { observe: 'response', timeout: 8000 }).pipe(
+      map(response => {
+        const serverTime = Number(response.headers.get('X-Server-Time'));
+        // The fastest response gives the closest lower bound on server time.
+        // A slower, older response must never bring expired messages back.
+        if (serverTime > 0) {
+          const received = Date.now();
+          this.clockOffset = Math.max(this.clockOffset ?? -Infinity, serverTime - received);
+          this.now.set(received + this.clockOffset);
+        }
+        return response.body ?? [];
+      }),
+    );
+  }
 
   readonly channels = toSignal(poll(
     toObservable(this.userId),
-    id => this.http.get<Channel[]>(`/api/channels?userId=${id}`, { timeout: 8000 }),
-    this.refresh,
+    id => this.load<Channel>(`/api/channels?userId=${id}`),
+    this.refreshChannels,
   ));
-  readonly current = computed(() => {
-    const list = this.channels()?.data;
-    return list?.find(channel => channel.id === this.selectedId()) ?? list?.[0];
+
+  // Channel membership is shared. Only unread counts belong to the viewer.
+  private readonly list = linkedSignal<Channel[] | null | undefined, ChannelView[]>({
+    source: () => this.channels()?.data,
+    computation: (list, previous) => list?.map(channelView) ?? previous?.value ?? [],
   });
+  readonly current = computed(() =>
+    this.list().find(channel => channel.id === this.selectedId()) ?? this.list()[0]);
+
   readonly messages = toSignal(poll(
     toObservable(computed(() => this.current()?.id)),
-    id => this.http.get<Message[]>(`/api/channels/${id}/messages`, { timeout: 8000 }),
-    this.refresh,
+    id => this.load<Message>(`/api/channels/${id}/messages`).pipe(
+      // Measure before Angular appends rows, even if a scroll event is still pending.
+      tap(() => this.onScroll(this.feed().nativeElement)),
+    ),
+    this.refreshMessages,
   ));
-  readonly failed = computed(() => this.channels()?.failed || this.messages()?.failed);
+  readonly error = computed(() => this.channels()?.error ?? this.messages()?.error);
+  readonly awaitingFeed = computed(() => this.current() ? !this.messages()?.data : !this.channels()?.data);
   readonly status = computed(() => {
-    if (this.failed()) return 'Reconnecting';
-    if (!this.channels()?.data || (this.current() && !this.messages()?.data)) return 'Connecting';
+    if (this.error() === 'invalid') return 'Invalid request';
+    if (this.error()) return 'Reconnecting';
+    if (!this.channels()?.data || this.awaitingFeed()) return 'Connecting';
     return 'Live';
   });
-  readonly now = signal(Date.now());
-  readonly active = computed(() => (this.messages()?.data ?? [])
-    .filter(message => message.channel_id === this.current()?.id && isActive(message, this.now())));
 
-  private readonly deadlines = computed(() => {
-    const dates = (this.messages()?.data ?? []).map(message => message.expires_at);
-    for (const channel of this.channels()?.data ?? []) {
-      if (channel.latest) dates.push(channel.latest.expires_at);
-      if (channel.next_unread_expiry) dates.push(channel.next_unread_expiry);
-    }
-    return dates.map(Date.parse);
-  });
+  private readonly timeline = computed(() => (this.messages()?.data ?? []).map(timedMessage));
+  readonly active = computed(() => activeMessages(this.timeline(), this.now()));
+  readonly rows = computed(() => this.list().map(channel => ({
+    ...channel,
+    count: this.channels()?.data && channel.countEnd > this.now() ? channel.unread_count : null,
+    preview: channel.previewEnd > this.now() ? channel.latest : this.previousPreview(channel.id),
+  })));
+  private readonly deadlines = computed(() => [
+    ...this.timeline().map(message => message.end),
+    ...this.list().flatMap(channel => [channel.previewEnd, channel.countEnd]),
+  ]);
+  private readonly stale = computed(() => this.list().some(channel =>
+    channel.previewEnd <= this.now() || channel.countEnd <= this.now()));
+
+  private readonly lastId = computed(() => this.active().at(-1)?.id);
 
   constructor() {
     effect(onCleanup => {
-      // Refresh countdowns once a second, or sooner if a deadline comes first.
       const now = this.now();
       let next = now + 1000;
       for (const deadline of this.deadlines()) {
         if (deadline > now && deadline < next) next = deadline;
       }
-      const timer = setTimeout(() => this.now.set(Date.now()), next - Date.now());
+      const offset = this.clockOffset ?? 0;
+      const timer = setTimeout(() => this.now.set(Date.now() + offset), next - Date.now() - offset);
       onCleanup(() => clearTimeout(timer));
     });
+
+    // A transition to stale triggers one refresh even if several deadlines coincide.
+    effect(() => {
+      if (this.stale()) this.refreshChannels.next();
+    });
+
+    afterRenderEffect(() => {
+      if (this.lastId() === undefined || this.showChannels() || !this.followLatest) return;
+      const feed = this.feed().nativeElement;
+      feed.scrollTop = feed.scrollHeight;
+    });
+  }
+
+  onScroll(feed: HTMLElement) {
+    if (!feed.clientHeight) return;
+    this.followLatest = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 24;
+  }
+
+  setMenu(open: boolean, focusTarget: HTMLButtonElement) {
+    if (open === this.showChannels()) return;
+    this.showChannels.set(open);
+    afterNextRender(() => focusTarget.focus(), { injector: this.injector });
+  }
+
+  selectChannel(id: number, menu: HTMLButtonElement) {
+    if (id !== this.current()?.id) this.followLatest = true;
+    this.selectedId.set(id);
+    this.setMenu(false, menu);
+  }
+
+  refresh() {
+    this.refreshChannels.next();
+    this.refreshMessages.next();
+  }
+
+  retry() {
+    if (this.channels()?.error) this.refreshChannels.next();
+    if (this.messages()?.error) this.refreshMessages.next();
   }
 
   onVisibilityChange() {
     if (document.hidden) return;
-    this.now.set(Date.now());
-    this.refresh.next();
+    this.now.set(Date.now() + (this.clockOffset ?? 0));
+    this.refresh();
   }
 
-  icon(name: string): string {
-    return ['Announcements', 'Design', 'Support', 'Random'].includes(name) ? name : 'hash';
+  private previousPreview(channelId: number) {
+    return channelId === this.current()?.id ? this.active().at(-1) ?? null : null;
   }
 
-  preview(channel: Channel): Message | null {
-    if (!channel.latest || isActive(channel.latest, this.now())) return channel.latest;
-    return channel.id === this.current()?.id ? this.active().at(-1) ?? null : null;
-  }
-
-  unread(channel: Channel): number | null {
-    if (channel.next_unread_expiry && Date.parse(channel.next_unread_expiry) <= this.now()) {
-      return null;
-    }
-    return channel.unread_count;
-  }
-
-  percentLeft(message: Message): number {
-    const duration = Date.parse(message.expires_at) - Date.parse(message.created_at);
-    return duration > 0 ? Math.min(100, 100 * this.timeLeft(message) / duration) : 100;
-  }
-
-  timeLeft(message: Message): number {
-    return Date.parse(message.expires_at) - this.now();
+  percentLeft(left: number, duration: number) {
+    return duration > 0 ? Math.min(100, 100 * left / duration) : 100;
   }
 
   readonly remainingTime = remainingTime;

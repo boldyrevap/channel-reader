@@ -26,25 +26,25 @@
         <path d="M5 23 16 6m-5 27L29 6m-5 28 11-17" stroke-width="7" />
       </svg>
       Relay
-      <button class="menu" aria-label="Close channels" (click)="showChannels.set(false)">
+      <button #closeMenu class="menu" aria-label="Close channels" (click)="setMenu(false, openMenu)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
       </button>
     </div>
     <div class="list">
       <h1>Channels</h1>
-      @for (channel of channels()?.data; track channel.id) {
+      @for (channel of rows(); track channel.id) {
         <button
           class="channel"
           [attr.aria-current]="current()?.id === channel.id ? 'true' : null"
-          (click)="selectedId.set(channel.id); showChannels.set(false); feed.scrollTop = 0"
+          (click)="selectChannel(channel.id, openMenu)"
         >
-          <span class="tile" [attr.data-channel]="channel.name">
-            <svg aria-hidden="true"><use [attr.href]="'#' + icon(channel.name)" /></svg>
+          <span class="tile" [style.--tone]="channel.color">
+            <svg aria-hidden="true"><use [attr.href]="channel.icon" /></svg>
           </span>
           <span class="details">
             <strong>{{ channel.name }}</strong>
             <span class="preview">
-              @let latest = preview(channel);
+              @let latest = channel.preview;
               @if (latest?.type === 'image') {
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="3" />
@@ -57,20 +57,24 @@
               }
             </span>
           </span>
-          @if (unread(channel); as count) {
+          @let count = channel.count;
+          @if (count === null) {
+            <span class="badge unknown"><span aria-hidden="true">…</span><span class="sr-only">Unread count unavailable</span></span>
+          } @else if (count > 0) {
             <span class="badge">{{ count }}<span class="sr-only"> unread</span></span>
           }
         </button>
       } @empty {
         <p role="status">
-          {{
-            channels()?.failed
-              ? 'Channels unavailable'
-              : channels()?.data
-                ? 'No channels'
-                : 'Loading channels…'
-          }}
+          @if (channels()?.error) { Channels unavailable }
+          @else if (channels()?.data) { No channels }
+          @else { Loading channels… }
         </p>
+      }
+      @if (showChannels() && channels()?.error === 'temporary') {
+        <div class="warning mobile-retry" role="alert">
+          Couldn’t refresh channels. <button (click)="retry()">Retry now</button>
+        </div>
       }
     </div>
     <div class="contours" aria-hidden="true"></div>
@@ -91,12 +95,12 @@
 
   <section aria-label="Conversation">
     <div class="heading">
-      <button class="menu" aria-label="Show channels" (click)="showChannels.set(true)">
+      <button #openMenu class="menu" aria-label="Show channels" (click)="setMenu(true, closeMenu)">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
       </button>
       @if (current(); as channel) {
-        <span class="tile" [attr.data-channel]="channel.name">
-          <svg aria-hidden="true"><use [attr.href]="'#' + icon(channel.name)" /></svg>
+        <span class="tile">
+          <svg aria-hidden="true"><use [attr.href]="channel.icon" /></svg>
         </span>
         <div class="title">
           <h1>{{ channel.name }}</h1>
@@ -109,17 +113,19 @@
       } @else {
         <h1>Messages</h1>
       }
-      <span class="status" [class.offline]="failed()" role="status">
+      <span class="status" [class.offline]="error()" role="status">
         {{ status() }}
       </span>
     </div>
-    @if (failed()) {
+    @if (error() === 'invalid') {
+      <div class="warning" role="alert">Invalid selection. Choose another user or channel.</div>
+    } @else if (error()) {
       <div class="warning" role="alert">
-        <span>Couldn’t refresh the feed. Retrying automatically.</span>
-        <button (click)="refresh.next()">Retry now</button>
+        <span>Couldn’t refresh {{ channels()?.error ? 'channels' : 'messages' }}. Retrying automatically.</span>
+        <button (click)="retry()">Retry now</button>
       </div>
     }
-    <div class="feed" #feed tabindex="0" role="region" aria-label="Message history">
+    <div class="feed" #feed (scroll)="onScroll(feed)" tabindex="0" role="region" aria-label="Message history">
       @for (message of active(); track message.id; let i = $index) {
         @let date = message.created_at | date: 'mediumDate';
         @if (!i || date !== (active()[i - 1]?.created_at | date: 'mediumDate')) {
@@ -131,11 +137,12 @@
           } @else {
             <app-attachment [content]="message.content" />
           }
+          @let left = message.end - now();
           <div class="meta">
             <time [attr.datetime]="message.created_at">{{ message.created_at | date: 'HH:mm' }}</time>
             <span
               class="expires"
-              [class.soon]="timeLeft(message) <= 60000"
+              [class.soon]="left <= 60000"
               [title]="'Expires ' + (message.expires_at | date: 'medium')"
             >
               <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -145,18 +152,18 @@
                   cy="10"
                   r="8"
                   pathLength="100"
-                  [attr.stroke-dasharray]="percentLeft(message) + ' 100'"
+                  [attr.stroke-dasharray]="percentLeft(left, message.duration) + ' 100'"
                 />
               </svg>
-              {{ remainingTime(timeLeft(message)) }}
+              {{ remainingTime(left) }}
             </span>
           </div>
         </article>
       } @empty {
         <div class="empty" role="status">
           <svg aria-hidden="true"><use href="#bubble" /></svg>
-          @if (!channels()?.data || (current() && !messages()?.data)) {
-            <h2>{{ failed() ? 'Unable to load messages' : 'Loading messages…' }}</h2>
+          @if (awaitingFeed()) {
+            <h2>{{ error() ? 'Unable to load messages' : 'Loading messages…' }}</h2>
           } @else if (current()) {
             <h2>No active messages</h2>
             <p>New messages in {{ current()?.name }} will appear here.</p>

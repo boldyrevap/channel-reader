@@ -89,15 +89,11 @@ nav p { color: #bdd2ca; padding: 0 16px; }
   width: 42px;
   height: 42px;
   background: #ffffff10;
-  color: var(--mint);
+  color: var(--tone, var(--mint));
   border-radius: 13px;
   display: grid;
   place-items: center;
 }
-.tile[data-channel=Announcements] { color: #ffcb93; }
-.tile[data-channel=Design] { color: #cebefc; }
-.tile[data-channel=Support] { color: #a4d8ff; }
-.tile[data-channel=Random] { color: #ffadc5; }
 [aria-current] .tile { background: #ffffff85; color: #164635; }
 .details { flex: 1; min-width: 0; }
 .details > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -117,6 +113,8 @@ strong { font-weight: 630; letter-spacing: -.22px; }
   font-weight: 750;
 }
 [aria-current] .badge { background: var(--pine); color: white; }
+.badge.unknown { background: #ffffff19; color: inherit; }
+.mobile-retry { display: none; }
 .contours {
   flex: 1;
   background: repeating-radial-gradient(ellipse 75% 100% at 20% 140%, transparent 0 10px, #bfffd927 11px, transparent 12px);
@@ -206,6 +204,7 @@ img { display: block; max-height: 45vh; }
   .reader { grid-template-columns: minmax(0, 1fr); }
   nav, .browsing section, .heading .tile { display: none; }
   .browsing nav { display: flex; }
+  .mobile-retry { display: flex; margin-block: 8px; border-radius: 12px; }
   .menu { display: grid; place-items: center; width: 42px; height: 44px; flex: none; }
   .brand .menu { margin: 0 16px 0 auto; }
   .heading { padding: 0 16px 0 4px; gap: 4px; }

@@ -1,10 +1,10 @@
 # Relay
 
-A read-only channel viewer built with Angular 22, TypeScript 6, Node.js 24 and PostgreSQL. One Express process serves the compiled client and two JSON endpoints on the same origin. Node runs the server and tests directly from TypeScript. Run the separate type check because Node strips types without checking them.
+A read-only channel viewer built with Angular 22, TypeScript 6, Node.js 24 and PostgreSQL. One Express process serves the compiled client and two JSON endpoints on the same origin.
 
-## Run locally
+## Install and build
 
-Use macOS or Linux with NVM and PostgreSQL server tools (`initdb`, `pg_ctl`, `createdb`, `psql`) on PATH. The commands below start a private, socket-only test cluster as your regular OS user. Run them in order from the repository root, in the same terminal.
+Use a regular user account on macOS or Linux with NVM and PostgreSQL client tools. From the repository root run these commands.
 
 ```sh
 nvm install
@@ -15,58 +15,90 @@ npm test
 npm run build
 ```
 
-**The supplied seed truncates all three tables.** Only load it in the new disposable database. Stop if cluster setup fails.
+Node executes the server and test files directly. The separate type check matters because Node strips types without checking them. The Angular build checks the templates.
+
+## Run with PostgreSQL
+
+**The original seed truncates all three tables.** Use only a disposable database reserved for this project. The app never runs the seed. Pick one of the following options.
+
+### Existing empty test database
+
+Set `DATABASE_URL` to the connection URL of your dedicated test database. For example, if you created `relay_test` on localhost with default credentials for your OS user, run the following in the same terminal.
 
 ```sh
-unset DATABASE_URL PGUSER PGSERVICE
+export DATABASE_URL=postgresql://localhost/relay_test
+psql -X -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f seed.sql &&
+  npm run test:db &&
+  npm start
+```
+
+### Private temporary cluster
+
+If you have the server tools on PATH, this creates a fresh cluster in a private directory. It only listens on a local Unix socket. Stop if setup fails.
+
+```sh
+unset DATABASE_URL PGUSER PGSERVICE PGHOSTADDR
 export PGHOST="$(mktemp -d /tmp/relay.XXXXXXXX)"
 export PGPORT=55432 PGDATABASE=relay_test
+echo "$PGHOST"
 initdb -D "$PGHOST/data" --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C &&
   pg_ctl -D "$PGHOST/data" -l "$PGHOST/postgres.log" -o "-h '' -k $PGHOST -p $PGPORT" start &&
   createdb "$PGDATABASE" &&
-  psql -X -v ON_ERROR_STOP=1 -f seed.sql
-npm run test:db
-npm start
+  psql -X -v ON_ERROR_STOP=1 -f seed.sql &&
+  npm run test:db &&
+  npm start
 ```
 
-Open [Relay](http://127.0.0.1:3100). Choose a channel on the left and change the viewer at the bottom. On a phone, open the menu next to the channel name. The first message to expire disappears one minute after seeding. To reset deadlines, stop Node with Ctrl+C, rerun the seed command in the same test environment and start Node again. Rebuild after client edits.
+After the demo, stop Node with Ctrl+C. For the private cluster only, run `pg_ctl -D "$PGHOST/data" stop` in the same shell. The temporary directory stays available for inspection.
 
-To stop the private database after the demo, run `pg_ctl -D "$PGHOST/data" stop` in the same shell. The temporary directory stays available for inspection. You can also use an existing **dedicated disposable** PostgreSQL database by setting `DATABASE_URL` for Node and passing the same URL to `psql`. The app never runs the seed. Set `PORT` to change the HTTP port.
+## Try it
 
-## Check the behaviour
+Open [Relay](http://127.0.0.1:3100). Set `PORT` before starting if 3100 is busy. Rebuild after client edits. On a phone, open the menu next to the channel name. The viewer selector is at the bottom of the channel list.
 
-`npm test` exercises polling, cleanup, failure recovery, expiry and image filtering without a database. `npm run test:db` reads the original seed in one consistent transaction. Run it before inserting extra rows. It accounts for the fast expirations in General.
+The first active message expires one minute after seeding. To reset deadlines, rerun only the seed command for your chosen test database. Opening a channel leaves read receipts unchanged.
 
-| Viewer after a fresh seed | General | Announcements | Design | Support | Random |
+| Viewer immediately after seeding | General | Announcements | Design | Support | Random |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 1 | 3 | 3 | 2 | 0 | 0 |
 | 2 | 2 | 3 | 2 | 0 | 0 |
 | 3 | 2 | 3 | 3 | 0 | 0 |
 
-For a live test, open General. In a second terminal, set `PGHOST` to the directory printed by `echo "$PGHOST"` in the setup shell. Use the same port and database.
+For a live test, open General. In a second terminal connect with `psql -X -d postgresql://localhost/relay_test` using your chosen URL. For the private cluster use `psql -X -h /tmp/relay.XXXXXXXX -p 55432 -d relay_test`, replacing the directory with the path printed during setup.
 
-```sh
-psql -X -h "$PGHOST" -p 55432 -d relay_test -c "
-  INSERT INTO messages (channel_id, type, content, expires_at)
-  VALUES (1, 'text', 'Temporary update', now() + interval '20 seconds')"
+```sql
+INSERT INTO messages (channel_id, type, content, expires_at)
+VALUES (1, 'text', 'Temporary update', now() + interval '20 seconds');
 ```
 
-Wait for the next five-second poll. Stop Node with Ctrl+C and keep the tab open. The new message and its preview should disappear on expiry. Run `npm start` again and wait for Live to return.
+Wait for the next five-second poll. Stop Node with Ctrl+C and keep the tab open. The new message and its preview should disappear on expiry. Run `npm start` again in the original shell and wait for Live to return.
 
-## API and data access
+## Tests
 
-- `GET /api/channels?userId=1` returns every channel in ID order with `latest` (message or null), `unread_count` and `next_unread_expiry`. The last field tells the UI when a cached count could become wrong.
+| Command | Coverage |
+| --- | --- |
+| `npm test` | Expiry boundaries, image filtering, scheduled polls, cancellation, recovery, invalid requests and port conflicts. No database needed. |
+| `npm run test:db` | Both SQL queries against the original seed in one read-only transaction. Run before inserting extra rows. Reload if the seed is over five hours old. |
+| `npm run test:ui` | Builds the client and runs six Playwright scenarios on port 3168 with intercepted HTTP responses. No database needed. |
+
+For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling and keyboard focus.
+
+## API and timing
+
+- `GET /api/channels?userId=1` returns every channel by ID with `latest` (message or null), `unread_count` and `next_unread_expiry`.
 - `GET /api/channels/1/messages` returns active messages in ascending `(created_at, id)` order. An empty or unknown channel yields `[]`.
-- Both accept positive PostgreSQL integer IDs. Invalid IDs return 400. Database failures return 503. Each endpoint uses one parameterized statement in [server/queries.ts](server/queries.ts).
+- Both accept positive PostgreSQL integer IDs. Invalid input returns 400, common connection failures and database timeouts return 503, and unexpected errors return 500. The UI stops retrying a rejected ID until the selection changes.
+- Successful responses include `X-Server-Time` in Unix milliseconds. The browser estimates its clock offset, checks absolute deadlines locally and rechecks on tab visibility changes. Network delay and timer scheduling can affect precision.
 
-The read join includes the viewer ID. Its composite primary key allows at most one match per message. Window aggregates count unread rows before `DISTINCT ON` picks the latest message per channel. A final left join keeps channels without active messages.
+Each endpoint uses one parameterized statement in [server/queries.ts](server/queries.ts). The viewer ID is part of the read join. The composite primary key allows at most one match per message. Window aggregates count unread rows before `DISTINCT ON` picks the latest message per channel. A final left join keeps channels without active messages.
+
+The browser polls the list and selected feed independently. When a preview or count becomes stale, one extra summary refresh handles simultaneous expirations. An ellipsis means the count is unknown. A hidden badge means zero. On a failed viewer switch the shared feed stays visible.
 
 ## Index candidates
 
-No schema changes are applied. On larger data I would compare plans with `EXPLAIN (ANALYZE, BUFFERS)` before adding indexes.
+The supplied schema is unchanged. Before adding indexes, compare plans on representative data with `EXPLAIN (ANALYZE, BUFFERS)`.
 
 - `messages (channel_id, created_at DESC, id DESC)` matches the latest-first ordering and supports a reverse scan for one channel.
-- If most rows have expired, test `messages (expires_at)` for the all-channel filter or `messages (channel_id, expires_at)` for a single channel. The latter still requires sorting by creation time.
+- If most rows have expired, test `messages (expires_at)` across channels or `messages (channel_id, expires_at)` within a channel. The latter still requires a sort by creation time.
 - The existing `message_reads (message_id, user_id)` key supports point lookups. Consider `(user_id, message_id)` only if selecting one viewer’s reads dominates.
 
 See [NOTES.md](NOTES.md) for assumptions and trade-offs.
