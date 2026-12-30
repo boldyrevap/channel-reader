@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { Message } from '../src/messages';
 
 const start = Date.UTC(2026, 11, 30, 12);
-function message(id: number, content: string, ttl = 120_000) {
+function message(id: number, content: string, ttl = 120_000): Message {
   return {
     id, content, type: 'text', channel_id: 1,
     created_at: new Date(start - 1000).toISOString(),
@@ -186,4 +187,44 @@ test('the feed follows updates after resizing an open mobile menu to desktop', a
   await expect(page.locator('article')).toHaveCount(10);
   await page.setViewportSize({ width: 960, height: 490 });
   await expect(page.locator('article').last()).toBeInViewport({ ratio: 0.95 });
+});
+
+const pixel = {
+  contentType: 'image/gif',
+  body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'),
+};
+
+test('images load once across polls and disappear at expiry while offline', async ({ page }) => {
+  await page.clock.install({ time: new Date(start) });
+  const api = await mockApi(page);
+  api.messages.push({ ...message(2, '', 8000), type: 'image', content: null });
+  let requests = 0;
+  await page.route('**/api/messages/2/image', route => {
+    requests++;
+    return route.fulfill(pixel);
+  });
+  await page.goto('/');
+  const image = page.getByRole('img', { name: 'Shared image' });
+  await expect(image).toHaveJSProperty('naturalWidth', 1);
+  await expect(page.locator('.preview')).toHaveText('Image');
+  api.messages.push(message(3, 'New text'));
+  await page.clock.fastForward(5100);
+  await expect(page.locator('article').last()).toContainText('New text');
+  expect(requests).toBe(1);
+  await page.context().setOffline(true);
+  api.unavailable = true;
+  await page.clock.fastForward(3100);
+  await expect(image).toHaveCount(0);
+  await expect(page.locator('article')).toHaveCount(2);
+});
+
+test('a failed image can be retried without refreshing the feed', async ({ page }) => {
+  const api = await mockApi(page);
+  api.messages.push({ ...message(2, ''), type: 'image', content: null });
+  await page.route('**/api/messages/2/image', route => route.fulfill(pixel));
+  await page.route('**/api/messages/2/image', route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Retry image/ }).click();
+  await expect(page.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+  expect(api.feedRequests).toBe(1);
 });

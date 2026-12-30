@@ -2,18 +2,16 @@
 
 ## What assumptions did you make?
 
-All three viewers see the same channels and messages. Only their unread counts differ. Opening a channel leaves read receipts unchanged. Expiry means removing content from the page. I assume the demo allows the browser to keep a private cached copy.
+All viewers see the same messages. Only unread counts vary. Opening a channel leaves read receipts unchanged. An image stays the same for the lifetime of its message ID.
 
-A message expires at equality. The feed runs oldest first, and the higher ID wins a tie for latest. I assume Node and PostgreSQL share a clock. The browser estimates its offset from server timestamps and checks absolute deadlines again when the tab becomes visible.
+A message expires at equality. The feed runs oldest first, and the higher ID wins a tie for latest. Node and PostgreSQL share a clock. The browser estimates its offset and checks deadlines locally, including when a tab becomes visible again. Expiry removes the message from the page. A private browser cache may still hold a copy.
 
 ## What did you change or reject in the AI's output, and why?
 
-The first version cleared the whole conversation when the viewer changed. I reproduced this by returning a 503 for the channel list while Design was open. The feed request was healthy. I kept the shared channel selection and made retries target the failed request.
+The first version cleared the conversation when the viewer changed. I reproduced this by returning a 503 for the channel list while Design was open. The feed was healthy, so I kept the selection and made retries target the failed request.
 
-I replaced separate timers with one schedule for messages, previews and counts. Simultaneous expirations trigger one summary refresh. Until it succeeds, an ellipsis distinguishes an unknown count from zero.
-
-The first API used `no-store`. With Design open, an unchanged poll resent 2,104 bytes of JSON across two requests. I switched to private revalidation with Express ETags. I verified in Chrome that the next unchanged poll returned two 304s with no response bodies. Keeping server time in a header lets the clock update without changing the tag.
+I replaced no-store with private ETag revalidation. Unchanged polls then returned 304, but a new text message still caused every inline image to travel again. I moved image delivery to a separate endpoint and excluded image content in both SQL projections. With 980 text messages and 20 PNGs, the median poll after a text insert fell from 13.28 MB to 0.16 MB. I also checked that an expired image returns 404 even with its previous ETag.
 
 ## Which part of your solution is the weakest?
 
-Each five-second poll still runs both queries and serializes the results. A single new text message can cause the entire feed, including old Base64 images, to travel again. The feed and summary may also briefly disagree. I would measure query time and response size on representative channels before deciding whether to page the history or serve images separately.
+Polling still reads and serializes the full active history every five seconds. The feed and summary can briefly disagree. Separate images add one request and one primary-key lookup per file loaded. For longer conversations I would measure query time and browser rendering, then page the history by creation time and ID while keeping expiry local.

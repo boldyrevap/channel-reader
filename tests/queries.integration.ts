@@ -21,6 +21,10 @@ test('channel summaries agree with the original seed for all three users', async
     for (const [i, ids] of expected.entries()) {
       const result = await db.query(messagesSql, [i + 1]);
       assert.deepEqual(result.rows.map(row => row.id), ids);
+      for (const row of result.rows) {
+        if (row.type === 'image') assert.equal(row.content, null);
+        else assert.equal(typeof row.content, 'string');
+      }
     }
     const reads = [[1, 5, 6, 10, 13], [1, 2, 7, 10, 14], [1, 2, 7]];
     for (const [i, read] of reads.entries()) {
@@ -29,6 +33,7 @@ test('channel summaries agree with the original seed for all three users', async
         ['General', 'Announcements', 'Design', 'Support', 'Random']);
       for (const [index, ids] of expected.entries()) {
         const { latest } = result.rows[index];
+        if (latest?.type === 'image') assert.equal(latest.content, null);
         if (ids.length) assert.equal(latest.id, ids.at(-1));
         else assert.equal(latest, null);
       }

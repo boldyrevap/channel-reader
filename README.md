@@ -1,6 +1,6 @@
 # Relay
 
-A read-only channel viewer built with Angular 22, TypeScript 6, Node.js 24 and PostgreSQL. One Express process serves the compiled client and two JSON endpoints on the same origin.
+A read-only channel viewer built with Angular 22, TypeScript 6, Node.js 24 and PostgreSQL. One Express process serves the compiled client, two JSON endpoints and an image endpoint on the same origin.
 
 ## Install and build
 
@@ -77,29 +77,48 @@ Wait for the next five-second poll. Stop Node with Ctrl+C and keep the tab open.
 | Command | Coverage |
 | --- | --- |
 | `npm test` | Expiry boundaries, image filtering, scheduled polls, cancellation, recovery, invalid requests and port conflicts. No database needed. |
-| `npm run test:db` | Checks both SQL queries and HTTP revalidation for both endpoints. Each test uses a read-only transaction against the original seed. Run before inserting extra rows. Reload if the seed is over five hours old. |
+| `npm run test:db` | Checks channel summaries, feeds, binary image delivery and HTTP revalidation for all three routes. Each test uses a read-only transaction against the original seed. Run before inserting extra rows. Reload if the seed is over five hours old. |
 | `npm run test:ui` | Builds the client and runs the Playwright suite on port 3168 with intercepted HTTP responses. No database needed. |
 
-For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling, unread hints and keyboard focus.
+For the browser suite, install Chromium once with `npx playwright install chromium` or use an installed Google Chrome with `CHROME_CHANNEL=chrome npm run test:ui`. The tests cover clock skew, offline expiry, recovery, switching viewers, simultaneous deadlines, tab resume, scrolling, unread hints, keyboard focus, image reuse and retry.
 
 ## API and timing
 
 - `GET /api/channels?userId=1` returns every channel by ID with `latest` (message or null), `unread_count` and `next_unread_expiry`.
 - `GET /api/channels/1/messages` returns active messages in ascending `(created_at, id)` order. An empty or unknown channel yields `[]`.
-- Both accept positive PostgreSQL integer IDs. Invalid input returns 400, common connection failures and database timeouts return 503, and unexpected errors return 500. The UI stops retrying a rejected ID until the selection changes.
+- `GET /api/messages/10/image` returns the decoded bytes of an active image. Missing, expired and text messages return 404. Unsupported or malformed image data returns 422 when detected by the server.
+- All routes accept positive PostgreSQL integer IDs. Invalid input returns 400, common connection failures and database timeouts return 503, and unexpected errors return 500. The UI stops retrying a rejected ID until the selection changes.
 - Successful responses include `X-Server-Time` in Unix milliseconds. The browser estimates its clock offset, checks absolute deadlines locally and rechecks on tab visibility changes. Network delay and timer scheduling can affect precision.
 
 Each endpoint uses one parameterized statement in [server/queries.ts](server/queries.ts). The viewer ID is part of the read join. The composite primary key allows at most one match per message. Window aggregates count unread rows before `DISTINCT ON` picks the latest message per channel. A final left join keeps channels without active messages.
 
 The browser polls the list and selected feed independently. When a preview or count becomes stale, one extra summary refresh handles simultaneous expirations. An ellipsis means the count is unknown. A hidden badge means zero. On a failed viewer switch the shared feed stays visible.
 
+## Image delivery
+
+The seed still stores Base64 data URLs. Both polling queries return `content: null` for image messages, including the latest preview. The UI shows “Image” in the list and builds the image URL from the message ID in the selected feed. Native lazy loading lets the browser defer offscreen files. Angular tracks rows by ID so an unrelated text update leaves loaded images in place.
+
+The image query checks the message type and expiry before every response, including a conditional request. The server checks the data URL and raster signature, then sends PNG, JPEG, GIF or WebP bytes with `nosniff`. The browser performs the full decode. In Design, message 10 displays a 160 × 90 PNG. Message 11 has an invalid PNG signature. Select **Image unavailable** to retry only that file after a failure.
+
 ## Conditional requests
 
-Both endpoints use Express ETags and `Cache-Control: private, no-cache`. A browser may store a response locally and must revalidate it before reuse. The viewer ID is part of the summary URL. The feed URL depends only on the channel. API errors use `no-store`.
+All three endpoints use Express ETags and `Cache-Control: private, no-cache`. A browser may store a response locally and must revalidate it before reuse. The viewer ID is part of the summary URL. The feed URL depends only on the channel. API errors use `no-store`.
 
 On a repeat poll, the browser sends the cached tag in `If-None-Match`. If the JSON is unchanged, Express sends `304 Not Modified` with a fresh `X-Server-Time` and no body. The browser gives Angular the cached JSON with updated headers. If the JSON changes, Express sends `200 OK` with the full snapshot and its new tag. Each poll still runs SQL and serializes the result.
 
-To check this in Chrome, leave **Disable cache** unchecked in the Network panel. Open Design and wait five seconds. Inspect the next `/api/channels/3/messages` request for `If-None-Match` and a 304. Insert a message into channel 3 to see the next poll return 200. [The HTTP tests](tests/etag.integration.ts) exercise both routes without requiring a browser.
+To check this in Chrome, leave **Disable cache** unchecked in the Network panel. Open Design and wait five seconds. Inspect the next `/api/channels/3/messages` request for `If-None-Match` and a 304. Insert a message into channel 3 to see the next poll return 200. [The HTTP tests](tests/etag.integration.ts) exercise all routes without requiring a browser.
+
+## Local comparison
+
+I compared the previous inline version (`11c8149`) with separate delivery in the same local PostgreSQL database. I added 980 text rows and 20 distinct 512 × 320 PNGs to Random. Each measurement includes the channel list and selected feed. The table counts response body bytes, excluding headers.
+
+| Scenario | Inline | Separate |
+| --- | ---: | ---: |
+| First open, including all 20 files | 13,930,712 | 9,994,184 |
+| Unchanged poll with ETags | 0 | 0 |
+| Poll after a text insert, median of ten runs, rounded | 13,275,526 | 155,430 |
+
+The first open trades two requests for up to 22 if all images load. After a text insert, the median payload fell by 98.8% on this image-heavy fixture. The remaining JSON still grows with active history. These figures describe a local comparison, not production capacity.
 
 ## Index candidates
 

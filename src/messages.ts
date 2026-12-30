@@ -1,11 +1,12 @@
-export interface Message {
+export type Message = {
   id: number;
   channel_id: number;
-  type: 'text' | 'image';
-  content: string;
   created_at: string;
   expires_at: string;
-}
+} & (
+  | { type: 'text'; content: string }
+  | { type: 'image'; content: null }
+);
 
 export interface Channel {
   id: number;
@@ -22,11 +23,6 @@ export function timedMessage(message: Message) {
 
 export function activeMessages(messages: ReturnType<typeof timedMessage>[], now: number) {
   return messages.filter(message => message.end > now);
-}
-
-export function imageSource(content: string): string | null {
-  return /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(content)
-    ? content : null;
 }
 
 export function remainingTime(ms: number): string {

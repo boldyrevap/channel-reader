@@ -1,6 +1,7 @@
 import express, { type ErrorRequestHandler, type Response } from 'express';
 import type { Pool } from 'pg';
-import { channelsSql, messagesSql } from './queries.ts';
+import { decodeImage } from './image.ts';
+import { channelsSql, imageSql, messagesSql } from './queries.ts';
 
 function parseId(value: unknown): number | null {
   if (typeof value !== 'string' || !/^[1-9]\d{0,9}$/.test(value)) return null;
@@ -8,10 +9,10 @@ function parseId(value: unknown): number | null {
   return id <= 2147483647 ? id : null;
 }
 
-function sendSnapshot(res: Response, rows: unknown[]) {
-  // Express validates the JSON ETag. The current time belongs outside that payload.
+function cacheable(res: Response) {
+  // Keep the server clock outside the body so it never changes the ETag.
   res.set('Cache-Control', 'private, no-cache');
-  res.set('X-Server-Time', String(Date.now())).json(rows);
+  return res.set('X-Server-Time', String(Date.now()));
 }
 
 const unavailableCodes = new Set([
@@ -41,14 +42,24 @@ export function createApp(db: Pick<Pool, 'query'>) {
     const userId = parseId(req.query.userId);
     if (!userId) return res.status(400).json({ error: 'Invalid user ID' });
     const result = await db.query(channelsSql, [userId]);
-    sendSnapshot(res, result.rows);
+    cacheable(res).json(result.rows);
   });
 
   app.get('/api/channels/:channelId/messages', async (req, res) => {
     const channelId = parseId(req.params.channelId);
     if (!channelId) return res.status(400).json({ error: 'Invalid channel ID' });
     const result = await db.query(messagesSql, [channelId]);
-    sendSnapshot(res, result.rows);
+    cacheable(res).json(result.rows);
+  });
+
+  app.get('/api/messages/:messageId/image', async (req, res) => {
+    const id = parseId(req.params.messageId);
+    if (!id) return res.sendStatus(400);
+    const { rows } = await db.query<{ content: string }>(imageSql, [id]);
+    if (!rows[0]) return res.sendStatus(404);
+    const image = decodeImage(rows[0].content);
+    if (!image) return res.sendStatus(422);
+    cacheable(res).set('X-Content-Type-Options', 'nosniff').type(image.mime).send(image.bytes);
   });
 
   app.use(handleError);

@@ -1,22 +1,28 @@
-import { Component, input, linkedSignal } from '@angular/core';
-import { imageSource } from './messages';
+import { Component, input, output, signal } from '@angular/core';
 
 @Component({
   selector: 'app-attachment',
   template: `
-    @if (source(); as url) {
-      <img [src]="url" alt="Shared image" (error)="source.set(null)">
+    @if (!failed()) {
+      <img
+        [src]="'/api/messages/' + messageId() + '/image'"
+        loading="lazy"
+        alt="Shared image"
+        (load)="loaded.emit()"
+        (error)="failed.set(true)"
+      >
     } @else {
-      <span class="fallback">
+      <button class="fallback" title="Retry image" aria-label="Image unavailable. Retry image" (click)="failed.set(false)">
         <svg aria-hidden="true" viewBox="0 0 24 24">
-          <path d="M3 3l18 18M8 3h10a3 3 0 0 1 3 3v10M3 8v10a3 3 0 0 0 3 3h10M4 17l5-5 3 3"/>
+          <path d="M3 11a9 9 0 1 1 2 7M3 5v6h6" />
         </svg>
         Image unavailable
-      </span>
+      </button>
     }
   `,
 })
 export class Attachment {
-  readonly content = input.required<string>();
-  readonly source = linkedSignal(() => imageSource(this.content()));
+  readonly messageId = input.required<number>();
+  readonly loaded = output<void>();
+  readonly failed = signal(false);
 }

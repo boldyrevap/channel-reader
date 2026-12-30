@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeMessages, imageSource, remainingTime, timedMessage } from '../src/messages.ts';
+import { activeMessages, remainingTime, timedMessage } from '../src/messages.ts';
 
 test('timestamps in different time zones describe one minute of lifetime', () => {
   const message = timedMessage({
@@ -14,13 +14,4 @@ test('timestamps in different time zones describe one minute of lifetime', () =>
   assert.deepEqual(activeMessages([message], end), []);
   assert.deepEqual(activeMessages([message], end + 300_000), []);
   assert.equal(remainingTime(1), '1s left');
-});
-
-test('only inline raster image data can reach the browser decoder', () => {
-  const png = 'data:image/png;base64,QQ==';
-  assert.equal(imageSource(png), png);
-  for (const data of ['https://example.org/a.png', 'data:image/svg+xml;base64,QQ==',
-    'data:text/html;base64,QQ==', 'data:image/png;base64,<script>']) {
-    assert.equal(imageSource(data), null);
-  }
 });
